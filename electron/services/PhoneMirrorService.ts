@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import { app, BrowserWindow } from 'electron';
+import heicConvert from 'heic-convert';
 import http from 'http';
 import os from 'os';
 import QRCode from 'qrcode';
@@ -1933,10 +1934,19 @@ export class PhoneMirrorService {
     req.on('error', () => {
       aborted = true;
     });
-    req.on('end', () => {
+    req.on('end', async () => {
       if (aborted) return;
       const data = Buffer.concat(chunks, total);
-      const kind = sniffImage(data);
+      let kind = sniffImage(data);
+      let payload: Buffer<ArrayBufferLike> = data;
+      if (!kind && isHeicContainer(data)) {
+        try {
+          payload = await convertHeicToJpeg(data);
+          kind = { mime: 'image/jpeg', ext: 'jpg' };
+        } catch (err: any) {
+          console.warn('[PhoneMirror] HEIC conversion failed:', err?.message || err);
+        }
+      }
       if (!kind) {
         reply(415, { ok: false, error: 'not-an-image' });
         return;
@@ -1945,9 +1955,9 @@ export class PhoneMirrorService {
       const timeout = new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new Error('timed out')), PHONE_IMAGE_HANDLER_TIMEOUT_MS);
       });
-      Promise.race([Promise.resolve().then(() => handler({ data, ...kind })), timeout])
+      Promise.race([Promise.resolve().then(() => handler({ data: payload, ...kind })), timeout])
         .then((saved) => {
-          console.log(`[PhoneMirror] phone image received (${kind.mime}, ${data.length} bytes)`);
+          console.log(`[PhoneMirror] phone image received (${kind.mime}, ${payload.length} bytes)`);
           // The id the tray will list it under, so the page can offer Remove
           // on the photo it sent. The handler resolves with the saved path.
           reply(200, typeof saved === 'string' && saved ? { ok: true, id: this.shotIdFor(saved) } : { ok: true });
@@ -2428,6 +2438,40 @@ function sniffImage(data: Buffer): Pick<PhoneImage, 'mime' | 'ext'> | null {
     return { mime: 'image/webp', ext: 'webp' };
   }
   return null;
+}
+
+// HEIC/HEIF major and compatible brands an ISO-BMFF 'ftyp' box can carry.
+// iPhones have saved camera photos this way by default since iOS 11; several
+// Android cameras — Samsung's "High efficiency pictures" setting among them —
+// offer the same format. Chromium ships no HEVC codec, so the phone's own
+// browser cannot decode or preview these at all; they only ever reach here
+// still in their original HEIC bytes (see sendRawImageFile in the phone page).
+const HEIF_BRANDS = new Set(['heic', 'heix', 'heim', 'heis', 'hevc', 'hevx', 'hevm', 'hevs', 'mif1', 'msf1']);
+
+/** True for an ISO-BMFF 'ftyp' box whose major or compatible brand is HEIF-family. */
+function isHeicContainer(data: Buffer): boolean {
+  if (data.length < 16 || data.toString('ascii', 4, 8) !== 'ftyp') return false;
+  const boxSize = data.readUInt32BE(0);
+  const end = Math.min(data.length, boxSize > 0 ? boxSize : data.length);
+  // Offset 8: major brand. Offset 12: minor version (not a brand, skipped).
+  // Offset 16+: compatible brands, 4 bytes each, to the end of the box.
+  for (let offset = 8; offset + 4 <= end; offset += 4) {
+    if (offset === 12) continue;
+    if (HEIF_BRANDS.has(data.toString('ascii', offset, offset + 4))) return true;
+  }
+  return false;
+}
+
+/**
+ * Decodes a HEIC/HEIF buffer and re-encodes it as JPEG, so everything past
+ * this point — the tray, addExternalImage, vision — only ever deals with the
+ * same jpg/png/webp it always has. heic-convert (catdad-experiments) wraps
+ * libheif-js, an Emscripten/WASM build with no native binary to compile or
+ * sign, so this works identically on macOS and Windows.
+ */
+async function convertHeicToJpeg(data: Buffer): Promise<Buffer> {
+  const out = await heicConvert({ buffer: data, format: 'JPEG', quality: 0.92 });
+  return Buffer.isBuffer(out) ? out : Buffer.from(out);
 }
 
 function timingSafeEqualStr(a: string, b: string): boolean {

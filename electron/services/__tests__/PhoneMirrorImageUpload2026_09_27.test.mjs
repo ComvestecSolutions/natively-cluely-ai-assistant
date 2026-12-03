@@ -11,6 +11,9 @@
 //   - size cap, whether the size is declared up front or only streamed
 //   - the bytes must be an image (JPEG / PNG / WebP by their leading bytes),
 //     whatever Content-Type claims
+//   - a HEIC/HEIF photo (Samsung's "High efficiency pictures", iPhone's
+//     default since iOS 11) converts to JPEG before the handler sees it,
+//     since the phone's own browser cannot decode or preview HEVC at all
 //   - no handler registered → 503; handler fails → 500 (the page shows Retry)
 //   - success → the handler gets the exact bytes, typed by what they are
 //
@@ -62,6 +65,10 @@ const MAX = 30 * 1024 * 1024;
 const JPEG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(200, 7), Buffer.from([0xff, 0xd9])]);
 const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(64, 1)]);
 const WEBP = Buffer.concat([Buffer.from('RIFF'), Buffer.from([0x24, 0, 0, 0]), Buffer.from('WEBPVP8 '), Buffer.alloc(32, 2)]);
+// A real HEIC photo (what an iPhone, or an Android camera set to "High
+// efficiency pictures" — Samsung's among them — saves by default). Sourced
+// from heic-convert's own public test fixtures (catdad-experiments/heic-convert).
+const HEIC = fs.readFileSync(path.join(__dirname, 'fixtures', 'samplePhoto2026_12_03.heic'));
 
 let svc;
 let info;
@@ -130,6 +137,27 @@ describe('phone image upload (POST /image)', () => {
     const r = await post(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>'), { type: 'image/svg+xml' });
     assert.equal(r.status, 415);
     assert.equal((await post(Buffer.alloc(0))).status, 415);
+    assert.equal(received.length, 0);
+  });
+
+  test('a HEIC photo converts to JPEG before the handler ever sees it', async () => {
+    const r = await post(HEIC, { type: 'image/heic' });
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.json, { ok: true });
+    assert.equal(received.length, 1);
+    assert.equal(received[0].mime, 'image/jpeg');
+    assert.equal(received[0].ext, 'jpg');
+    assert.ok(!received[0].data.equals(HEIC), 'the handler must see the converted bytes, never the original HEIC');
+    assert.deepEqual([...received[0].data.subarray(0, 3)], [0xff, 0xd8, 0xff], 'converted bytes start with the JPEG magic number');
+  });
+
+  test('a HEIC-shaped container that is not a real decodable image still fails cleanly (415), not a 500 or a hang', async () => {
+    // A well-formed 'ftyp' box with a HEIF brand, but no real HEVC image data
+    // behind it: isHeicContainer says yes, heic-convert then throws, and the
+    // upload must fall back to the ordinary "not an image" refusal.
+    const fakeHeic = Buffer.concat([Buffer.from([0x00, 0x00, 0x00, 0x18]), Buffer.from('ftypheic'), Buffer.alloc(16, 0)]);
+    const r = await post(fakeHeic, { type: 'image/heic' });
+    assert.equal(r.status, 415);
     assert.equal(received.length, 0);
   });
 

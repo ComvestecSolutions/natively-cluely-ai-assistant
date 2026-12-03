@@ -3504,13 +3504,43 @@ export const PHONE_MIRROR_HTML = `<!doctype html>
         }
         function sendImageFile(file) {
           return prepareImage(file).then(function (prepared) {
-            var entry = { key: 'img:' + (++localSeq), t: Date.now(), kind: 'image', local: true, state: 'sending', blob: prepared.blob, thumb: prepared.thumb };
-            pinned = true;
-            appendEntry(entry);
-            return uploadImage(entry);
+            return commitPreparedImage(prepared);
           }, function () {
-            showToast('Couldn’t read that image', true);
+            // The phone's own browser could not decode this — commonly a
+            // HEIC/HEIF photo some Android cameras (Samsung's "High
+            // efficiency pictures" setting among them) save by default, and
+            // iPhones save by default too. Chromium has no HEVC codec, so
+            // there is nothing more to try client-side: send the original
+            // bytes as-is. The desktop has a dedicated HEIC decoder and
+            // converts it before anything downstream (the tray, vision)
+            // ever sees it.
+            return sendRawImageFile(file);
           });
+        }
+        function commitPreparedImage(prepared) {
+          var entry = { key: 'img:' + (++localSeq), t: Date.now(), kind: 'image', local: true, state: 'sending', blob: prepared.blob, thumb: prepared.thumb };
+          pinned = true;
+          appendEntry(entry);
+          return uploadImage(entry);
+        }
+        // A generic placeholder shown only when this phone cannot preview the
+        // photo itself (see sendRawImageFile) — an inline SVG, not a decode of
+        // the actual picture, so it never claims to show what was captured.
+        var ICON_PHOTO_PLACEHOLDER = 'data:image/svg+xml;utf8,' + encodeURIComponent(
+          '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="64" height="64">' +
+          '<rect width="24" height="24" rx="3" fill="#8e8e93"/>' +
+          '<path d="M4 8.5A1.5 1.5 0 0 1 5.5 7h2.1l1-1.6A1.5 1.5 0 0 1 9.9 4.6h4.2a1.5 1.5 0 0 1 1.3.8l1 1.6h2.1A1.5 1.5 0 0 1 20 8.5v9A1.5 1.5 0 0 1 18.5 19h-13A1.5 1.5 0 0 1 4 17.5v-9z" fill="none" stroke="#fff" stroke-width="1.5"/>' +
+          '<circle cx="12" cy="13" r="3.2" fill="none" stroke="#fff" stroke-width="1.5"/>' +
+          '</svg>'
+        );
+        function sendRawImageFile(file) {
+          var entry = {
+            key: 'img:' + (++localSeq), t: Date.now(), kind: 'image', local: true, state: 'sending',
+            blob: file, thumb: ICON_PHOTO_PLACEHOLDER, rawType: file && file.type ? file.type : 'application/octet-stream',
+          };
+          pinned = true;
+          appendEntry(entry);
+          return uploadImage(entry);
         }
         function uploadImage(entry) {
           entry.state = 'sending';
@@ -3519,7 +3549,7 @@ export const PHONE_MIRROR_HTML = `<!doctype html>
           var timer = setTimeout(function () { if (controller) controller.abort(); }, UPLOAD_TIMEOUT_MS);
           return fetch('/image?t=' + encodeURIComponent(token), {
             method: 'POST',
-            headers: { 'Content-Type': 'image/jpeg' },
+            headers: { 'Content-Type': entry.rawType || 'image/jpeg' },
             body: entry.blob,
             cache: 'no-store',
             signal: controller ? controller.signal : undefined,
