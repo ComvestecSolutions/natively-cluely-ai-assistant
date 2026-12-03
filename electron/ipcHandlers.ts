@@ -19855,6 +19855,17 @@ export function initializeIpcHandlers(appState: AppState): void {
     }
   });
 
+  // Settings' "Default message": pure configuration, no token/bind involved,
+  // so this never needs the LAN-bind consent dialog either.
+  safeHandle('phone-mirror:set-default-message', async (_, enabled: boolean, message: string) => {
+    try {
+      return await PhoneMirrorService.getInstance().setDefaultMessageConfig(!!enabled, String(message || ''));
+    } catch (e: any) {
+      console.error('[IPC] phone-mirror:set-default-message error:', e);
+      return { error: e?.message || 'failed to update default message setting' };
+    }
+  });
+
   // Open the 60s one-click pairing window for the companion browser extension.
   // The user clicks "Connect browser extension" in Settings → this arms the
   // /pair endpoint → the extension's "Connect to Natively" button fetches the

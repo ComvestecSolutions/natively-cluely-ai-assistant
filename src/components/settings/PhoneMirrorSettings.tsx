@@ -1,4 +1,4 @@
-import { AlertCircle, BookOpen, Braces, Briefcase, Check, ClipboardPaste, Copy, Eye, EyeOff, FileText, HelpCircle, KeyRound, Lock, Paperclip, QrCode, RefreshCw, Smartphone, Sparkles, Wifi } from 'lucide-react';
+import { AlertCircle, BookOpen, Braces, Briefcase, Check, ClipboardPaste, Copy, Eye, EyeOff, FileText, HelpCircle, KeyRound, Lock, MessageSquareText, Paperclip, QrCode, RefreshCw, Smartphone, Sparkles, Wifi } from 'lucide-react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useResolvedTheme } from '../../hooks/useResolvedTheme';
@@ -12,6 +12,7 @@ import { isMac } from '../../utils/platformUtils';
 // Natively API row draws it — not the hand-drawn NativelyLogoMark approximation.
 import { NativelyGlyph } from './help/HelpGraphics';
 import { Disclosure, DisclosureChevron } from '../ui/AccordionSection';
+import { SETTINGS_INPUT } from './SettingsRow';
 import { SettingsToggle } from './SettingsToggle';
 
 // Sync is built from the parts General and Audio are built from, not from a
@@ -269,6 +270,8 @@ const EMPTY_INFO: PhoneMirrorInfo = {
   persistentLink: false,
   extensionConnected: false,
   bindAddress: '127.0.0.1',
+  defaultMessageEnabled: false,
+  defaultMessage: '',
 };
 
 type CtxIpcKey =
@@ -660,6 +663,16 @@ export const PhoneMirrorSettings: React.FC = () => {
   // Smart Browser Context v2 — auto-capture settings.
   const [ctx, setCtx] = useState<BrowserContextSettings>(EMPTY_BROWSER_CTX);
 
+  // Default message: local editable copy, hydrated once from `info` (not on
+  // every refresh — `info` repolls on a timer/status broadcast, which would
+  // otherwise overwrite a message the user is mid-typing).
+  const [defaultMsgEnabled, setDefaultMsgEnabled] = useState(false);
+  const [defaultMsgText, setDefaultMsgText] = useState('');
+  const [defaultMsgError, setDefaultMsgError] = useState<string | null>(null);
+  const defaultMsgHydrated = useRef(false);
+  const defaultMsgSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const defaultMsgPayloadRef = useRef({ enabled: false, text: '' });
+
   const refresh = useCallback(async () => {
     try {
       const next = await window.electronAPI.phoneMirrorGetInfo();
@@ -704,6 +717,73 @@ export const PhoneMirrorSettings: React.FC = () => {
       }
     })();
   }, []);
+
+  // Default message is part of the same snapshot `refresh()` already loads —
+  // hydrate the local editable copy from it exactly once, the first time it
+  // lands, so a later repoll never clobbers an in-progress edit.
+  useEffect(() => {
+    if (defaultMsgHydrated.current || !infoReady) return;
+    defaultMsgHydrated.current = true;
+    setDefaultMsgEnabled(info.defaultMessageEnabled);
+    setDefaultMsgText(info.defaultMessage);
+    defaultMsgPayloadRef.current = { enabled: info.defaultMessageEnabled, text: info.defaultMessage };
+  }, [infoReady, info.defaultMessageEnabled, info.defaultMessage]);
+
+  const saveDefaultMessage = useCallback(async (enabled: boolean, text: string) => {
+    setDefaultMsgError(null);
+    try {
+      const res = await window.electronAPI.phoneMirrorSetDefaultMessage(enabled, text);
+      if (res && typeof res === 'object' && 'error' in res && res.error) {
+        setDefaultMsgError(String(res.error));
+      }
+    } catch (e: any) {
+      setDefaultMsgError(e?.message || 'Failed to save default message');
+    }
+  }, []);
+
+  // Debounced like IntelligenceSettings' auto-save: fires 400ms after the last
+  // keystroke, and flushes immediately on unmount so a quick tab-away still saves.
+  const scheduleDefaultMsgSave = useCallback(() => {
+    if (defaultMsgSaveTimer.current) clearTimeout(defaultMsgSaveTimer.current);
+    defaultMsgSaveTimer.current = setTimeout(() => {
+      defaultMsgSaveTimer.current = null;
+      void saveDefaultMessage(defaultMsgPayloadRef.current.enabled, defaultMsgPayloadRef.current.text);
+    }, 400);
+  }, [saveDefaultMessage]);
+
+  useEffect(
+    () => () => {
+      if (defaultMsgSaveTimer.current) {
+        clearTimeout(defaultMsgSaveTimer.current);
+        void saveDefaultMessage(defaultMsgPayloadRef.current.enabled, defaultMsgPayloadRef.current.text);
+      }
+    },
+    [saveDefaultMessage],
+  );
+
+  // The switch itself saves at once, like every other toggle on this pane —
+  // only the free-text textarea debounces.
+  const onToggleDefaultMessage = useCallback(() => {
+    setDefaultMsgEnabled((prev) => {
+      const next = !prev;
+      defaultMsgPayloadRef.current = { ...defaultMsgPayloadRef.current, enabled: next };
+      if (defaultMsgSaveTimer.current) {
+        clearTimeout(defaultMsgSaveTimer.current);
+        defaultMsgSaveTimer.current = null;
+      }
+      void saveDefaultMessage(next, defaultMsgPayloadRef.current.text);
+      return next;
+    });
+  }, [saveDefaultMessage]);
+
+  const onDefaultMessageTextChange = useCallback(
+    (text: string) => {
+      setDefaultMsgText(text);
+      defaultMsgPayloadRef.current = { ...defaultMsgPayloadRef.current, text };
+      scheduleDefaultMsgSave();
+    },
+    [scheduleDefaultMsgSave],
+  );
 
   // Toggle one auto-capture setting and persist it.
   const onToggleCtx = useCallback(
@@ -1378,6 +1458,36 @@ export const PhoneMirrorSettings: React.FC = () => {
             </span>
           </p>
           {notice(!!ctxError, dangerTone, <AlertCircle size={14} />, ctxError, true, 'above')}
+        </section>
+
+        {/* ── Default message: auto-fills the phone's composer so a repeat
+            photo batch never needs the same typed context twice. ── */}
+        <section>
+          <SectionHeading
+            title={t('Default message')}
+            subtitle={t('Fills in your phone’s text box automatically, so you don’t have to retype it every time.')}
+          />
+          <SyncRow
+            icon={<MessageSquareText size={20} />}
+            title={t('Add a message automatically')}
+            description={t('Shows up in the text box when you open Phone Mirror, and again after you send.')}
+            control={
+              <Switch checked={defaultMsgEnabled} onChange={onToggleDefaultMessage} label={t('Add a message automatically')} />
+            }
+          />
+          <Collapse open={defaultMsgEnabled}>
+            <div className="pt-2 pb-1">
+              <textarea
+                value={defaultMsgText}
+                onChange={(e) => onDefaultMessageTextChange(e.target.value)}
+                placeholder={t('e.g. "Take a look at these and tell me what stands out."')}
+                maxLength={2000}
+                rows={3}
+                className={`${SETTINGS_INPUT} resize-none`}
+              />
+            </div>
+          </Collapse>
+          {notice(!!defaultMsgError, dangerTone, <AlertCircle size={14} />, defaultMsgError, true, 'above')}
         </section>
       </div>
     </MotionReadyContext.Provider>

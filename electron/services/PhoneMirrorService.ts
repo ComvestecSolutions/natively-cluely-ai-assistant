@@ -40,6 +40,10 @@ export interface PhoneMirrorInfo {
   extPairedAt: number;
   /** Resolved bind host ('127.0.0.1' or '0.0.0.0') so the UI can show "loopback only" / "LAN". */
   bindAddress: string;
+  /** Settings' "Default message" toggle: on, the phone's composer auto-fills `defaultMessage`. */
+  defaultMessageEnabled: boolean;
+  /** The configured text itself. The phone only ever reads this — editing its composer never writes back. */
+  defaultMessage: string;
 }
 
 /**
@@ -79,7 +83,11 @@ export type StreamEvent =
     }
   | { type: 'meeting'; active: boolean; reset: boolean }
   | { type: 'attachments'; items: PhoneAttachment[] }
-  | { type: 'images'; id: string; images: PhoneAttachment[]; createdAt: string };
+  | { type: 'images'; id: string; images: PhoneAttachment[]; createdAt: string }
+  // Settings' "Default message" toggle/text, sent once on connect and again
+  // whenever Settings saves a change while a phone is already on. The phone
+  // applies it only while its composer is empty — never over a live draft.
+  | { type: 'config'; defaultMessageEnabled: boolean; defaultMessage: string };
 
 /**
  * A desktop screenshot as the phone sees it: an opaque id and a small JPEG/PNG
@@ -170,6 +178,9 @@ const PHONE_TRANSCRIPT_SPEAKERS = new Set(['interviewer']);
 // 2048 px/0.88 behaviour.
 const PHONE_IMAGE_MAX_BYTES = 30 * 1024 * 1024;
 const PHONE_IMAGE_HANDLER_TIMEOUT_MS = 30_000;
+// Settings' "Default message" text — same ceiling as the phone composer's own
+// <textarea maxlength>, since it only ever lands there.
+const PHONE_DEFAULT_MESSAGE_MAX_CHARS = 2000;
 // Desktop screenshots on the phone: the overlay's thumbnails (480 px JPEG,
 // ~30-60 kB). Main downscales anything bigger before it gets here; this cap is
 // the backstop. The overlay keeps its last 5, so does the phone's tray.
@@ -494,6 +505,22 @@ export class PhoneMirrorService {
     const info = await this.snapshot();
     this.emitStatus(info);
     return info;
+  }
+
+  /**
+   * Settings' "Default message" pane: persists the toggle + text, then (if any
+   * phone is already connected) pushes it live so an open session picks it up
+   * without needing a reconnect. Unlike setPersistentLink this never touches
+   * the token or disconnects anyone — it is pure configuration, not a secret.
+   */
+  async setDefaultMessageConfig(enabled: boolean, message: string): Promise<PhoneMirrorInfo> {
+    const text = String(message || '').slice(0, PHONE_DEFAULT_MESSAGE_MAX_CHARS);
+    SettingsManager.getInstance().set('phoneMirrorDefaultMessageEnabled', enabled);
+    SettingsManager.getInstance().set('phoneMirrorDefaultMessage', text);
+    if (this.isRunning() && this.hasClients()) {
+      this.broadcast({ type: 'config', defaultMessageEnabled: enabled, defaultMessage: text });
+    }
+    return this.snapshot();
   }
 
   async dispose(): Promise<void> {
@@ -1346,6 +1373,8 @@ export class PhoneMirrorService {
   async snapshot(): Promise<PhoneMirrorInfo> {
     const enabled = !!SettingsManager.getInstance().get('phoneMirrorEnabled');
     const persistentLink = !!SettingsManager.getInstance().get('phoneMirrorPersistentLink');
+    const defaultMessageEnabled = !!SettingsManager.getInstance().get('phoneMirrorDefaultMessageEnabled');
+    const defaultMessage = SettingsManager.getInstance().get('phoneMirrorDefaultMessage') || '';
     if (!this.isRunning()) {
       const info: PhoneMirrorInfo = {
         running: false,
@@ -1363,6 +1392,8 @@ export class PhoneMirrorService {
         extensionConnected: false,
         extPairedAt: this.extPairedAt,
         bindAddress: this.exposeOnLan ? '0.0.0.0' : '127.0.0.1',
+        defaultMessageEnabled,
+        defaultMessage,
       };
       this.cachedInfo = info;
       return info;
@@ -1403,6 +1434,8 @@ export class PhoneMirrorService {
       extensionConnected: this.hasExtensionClient(),
       extPairedAt: this.extPairedAt,
       bindAddress: this.bindAddress,
+      defaultMessageEnabled,
+      defaultMessage,
     };
     this.cachedInfo = info;
     return info;
@@ -2020,6 +2053,16 @@ export class PhoneMirrorService {
       );
       // Always sent, so a phone coming back never keeps a tray the desktop has since cleared.
       ws.send(JSON.stringify({ type: 'attachments', items: this.attachments }));
+      // Settings' "Default message": sent once here so a fresh page load (or a
+      // reconnect) always has the latest value; setDefaultMessageConfig also
+      // pushes this live to sockets already open when Settings saves a change.
+      ws.send(
+        JSON.stringify({
+          type: 'config',
+          defaultMessageEnabled: !!SettingsManager.getInstance().get('phoneMirrorDefaultMessageEnabled'),
+          defaultMessage: SettingsManager.getInstance().get('phoneMirrorDefaultMessage') || '',
+        }),
+      );
     } catch (_) {
       /* client may be gone already */
     }

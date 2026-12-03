@@ -1423,6 +1423,10 @@ export const PHONE_MIRROR_HTML = `<!doctype html>
               <svg class="t-icon spin" data-icon="b" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 3.5a8.5 8.5 0 1 1-8.5 8.5"/></svg>
               <svg class="t-icon" data-icon="c" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
             </button>
+            <button class="icon-btn" id="cameraBtn" type="button" aria-label="Take a photo with this phone's camera">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8.5A1.5 1.5 0 0 1 5.5 7h2.1l1-1.6A1.5 1.5 0 0 1 9.9 4.6h4.2a1.5 1.5 0 0 1 1.3.8l1 1.6h2.1A1.5 1.5 0 0 1 20 8.5v9A1.5 1.5 0 0 1 18.5 19h-13A1.5 1.5 0 0 1 4 17.5v-9z"/><circle cx="12" cy="13" r="3.4"/></svg>
+            </button>
+            <input class="sr-only" id="cameraInput" type="file" accept="image/*" capture="environment" tabindex="-1" aria-hidden="true" />
             <label class="icon-btn" id="imageBtn" for="imageInput" role="button" tabindex="0" aria-label="Send a photo or screenshot from this phone">
               <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><circle cx="9" cy="10" r="1.7"/><path d="M20.5 15.2l-4.6-4.6L7.2 19.3"/></svg>
             </label>
@@ -1768,6 +1772,8 @@ export const PHONE_MIRROR_HTML = `<!doctype html>
         var input = byId('input');
         var sendBtn = byId('sendBtn');
         var captureBtn = byId('captureBtn');
+        var cameraBtn = byId('cameraBtn');
+        var cameraInput = byId('cameraInput');
         var imageBtn = byId('imageBtn');
         var imageInput = byId('imageInput');
         var menu = byId('menu');
@@ -2009,6 +2015,10 @@ export const PHONE_MIRROR_HTML = `<!doctype html>
         var clearedAt = 0;
         var localSeq = 0;
         var live = null;           // { streamId, content, entry }
+        // Settings' "Default message": applied only while the composer is
+        // empty (see applyDefaultMessageIfEmpty), never over a live draft.
+        var defaultMsgEnabled = false;
+        var defaultMsgText = '';
 
         function timeOf(iso) {
           var t = iso ? Date.parse(iso) : NaN;
@@ -2799,6 +2809,20 @@ export const PHONE_MIRROR_HTML = `<!doctype html>
           if (!images.length || entries.some(function (e) { return e.key === ev.id; })) return;
           insertBeforePending({ key: ev.id, t: timeOf(ev.createdAt), kind: 'shots', images: images });
         }
+        // Settings' "Default message": fills the composer when it is empty —
+        // first load, and again after a send clears it — but never overwrites
+        // text the user is already typing (a reconnect also resends this).
+        function applyDefaultMessageIfEmpty() {
+          if (!defaultMsgEnabled || !defaultMsgText || input.value.trim()) return;
+          input.value = defaultMsgText;
+          autoGrow();
+          paintControls();
+        }
+        function onConfig(ev) {
+          defaultMsgEnabled = !!ev.defaultMessageEnabled;
+          defaultMsgText = String(ev.defaultMessage || '');
+          applyDefaultMessageIfEmpty();
+        }
         function handleEvent(ev) {
           if (!ev || typeof ev !== 'object') return;
           switch (ev.type) {
@@ -2816,6 +2840,7 @@ export const PHONE_MIRROR_HTML = `<!doctype html>
             case 'meeting': onMeeting(ev); break;
             case 'attachments': onAttachments(ev); break;
             case 'images': onImages(ev); break;
+            case 'config': onConfig(ev); break;
             default: break;
           }
         }
@@ -3228,6 +3253,8 @@ export const PHONE_MIRROR_HTML = `<!doctype html>
           var ok = conn === 'live';
           Array.prototype.forEach.call(document.querySelectorAll('.chip'), function (b) { b.disabled = !ok; });
           captureBtn.disabled = !ok;
+          cameraBtn.disabled = !ok;
+          cameraInput.disabled = !ok;
           imageInput.disabled = !ok;
           imageBtn.classList.toggle('is-disabled', !ok);
           imageBtn.setAttribute('aria-disabled', ok ? 'false' : 'true');
@@ -3320,6 +3347,7 @@ export const PHONE_MIRROR_HTML = `<!doctype html>
           input.value = '';
           autoGrow();
           paintControls();
+          applyDefaultMessageIfEmpty();
           flashIcon(sendBtn, 900);
           pinned = true;
           appendEntry(entry);
@@ -3407,6 +3435,23 @@ export const PHONE_MIRROR_HTML = `<!doctype html>
         imageInput.addEventListener('change', function () {
           var files = Array.prototype.slice.call(imageInput.files || [], 0, MAX_IMAGES_PER_PICK);
           imageInput.value = '';
+          files.reduce(function (chain, file) {
+            return chain.then(function () { return sendImageFile(file); });
+          }, Promise.resolve());
+        });
+        // The camera button hands off to the phone's own camera app (the
+        // 'capture' attribute below) rather than a live in-page preview:
+        // getUserMedia needs a secure context, and this page is plain http on
+        // the LAN. Each tap is one photo — the OS camera's own confirm/retake
+        // screen is the "keep or discard" step; a kept photo reuses the exact
+        // same encode-and-upload path as a gallery pick, so it joins the
+        // desktop's tray (and this phone's feed) the moment it is confirmed.
+        cameraBtn.addEventListener('click', function () {
+          if (!cameraInput.disabled) cameraInput.click();
+        });
+        cameraInput.addEventListener('change', function () {
+          var files = Array.prototype.slice.call(cameraInput.files || [], 0, 1);
+          cameraInput.value = '';
           files.reduce(function (chain, file) {
             return chain.then(function () { return sendImageFile(file); });
           }, Promise.resolve());

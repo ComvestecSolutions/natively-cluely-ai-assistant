@@ -106,6 +106,12 @@ export interface AppSettings {
     // PhoneMirrorService._start). Turning this on persists it, so the pairing
     // QR/link keeps working after a restart instead of needing a re-scan.
     phoneMirrorPersistentLink?: boolean;
+    // Off by default. When on, PhoneMirrorService sends phoneMirrorDefaultMessage
+    // to every phone on connect, and the phone's own composer re-applies it
+    // whenever its text box is empty (first load, and after each send) — the
+    // phone never writes back to this setting, only Settings does.
+    phoneMirrorDefaultMessageEnabled?: boolean;
+    phoneMirrorDefaultMessage?: string;
     // External optional provider. Default false: do not spawn Ollama unless
     // the user selects an Ollama model or explicitly opts into auto-start.
     autoStartOllama?: boolean;

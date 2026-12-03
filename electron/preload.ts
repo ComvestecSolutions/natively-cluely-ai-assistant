@@ -1702,6 +1702,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   phoneMirrorRotateToken: () => ipcRenderer.invoke('phone-mirror:rotate-token'),
   phoneMirrorSetPersistentLink: (enabled: boolean) =>
     ipcRenderer.invoke('phone-mirror:set-persistent-link', enabled),
+  phoneMirrorSetDefaultMessage: (enabled: boolean, message: string) =>
+    ipcRenderer.invoke('phone-mirror:set-default-message', enabled, message),
   phoneMirrorArmExtension: () => ipcRenderer.invoke('phone-mirror:arm-extension'),
   phoneMirrorListTabs: () => ipcRenderer.invoke('phone-mirror:list-tabs'),
   phoneMirrorCaptureTab: (tabId: number) => ipcRenderer.invoke('phone-mirror:capture-tab', tabId),

@@ -1224,6 +1224,9 @@ export interface ElectronAPI {
   // "Link doesn't expire" — persists the phone token so the pairing link/QR
   // survives a restart instead of being minted fresh each session.
   phoneMirrorSetPersistentLink: (enabled: boolean) => Promise<PhoneMirrorInfo | { error: string }>;
+  // Settings' "Default message": auto-fills the phone's composer. The phone
+  // only ever reads this; it never writes back.
+  phoneMirrorSetDefaultMessage: (enabled: boolean, message: string) => Promise<PhoneMirrorInfo | { error: string }>;
   // Arm the 60s one-click pairing window for the companion browser extension.
   phoneMirrorArmExtension: () => Promise<{ armedMs: number } | { error: string }>;
   phoneMirrorListTabs: () => Promise<{ tabs: Array<{ id: number; title: string; url: string }>; error?: string }>;
@@ -1493,6 +1496,10 @@ export interface PhoneMirrorInfo {
   extPairedAt?: number;
   /** Resolved bind host — '127.0.0.1' for loopback-only, '0.0.0.0' when LAN-exposed. */
   bindAddress: string;
+  /** Settings' "Default message" toggle: on, the phone's composer auto-fills `defaultMessage`. */
+  defaultMessageEnabled: boolean;
+  /** The configured text itself. The phone only ever reads this — editing its composer never writes back. */
+  defaultMessage: string;
 }
 
 declare global {
